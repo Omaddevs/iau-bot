@@ -1,0 +1,509 @@
+"""Admin panel: murojaatlarni boshqarish, statistika, adminlar, xabar tarqatish, eksport."""
+import asyncio
+import io
+import logging
+import math
+from html import escape
+
+from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.types import BufferedInputFile, CallbackQuery, Message
+
+from app import db
+from app.config import config, now
+from app.keyboards import (A_ADMINS, A_ALL, A_BROADCAST, A_EXIT, A_EXPORT, A_NEW, A_PANEL, A_SEARCH, A_STATS,
+                           AdminCB, AppealCB, ListCB, admin_cancel_kb, admin_menu, admins_kb,
+                           broadcast_confirm_kb, filters_kb, list_kb, main_menu, rating_kb)
+from app.middlewares import IsAdmin, is_super
+from app.services import SEP, card_for, dt, refresh_cards, send_file
+from app.states import AdminForm
+from app.texts import LANG_NAMES, STATUSES, t
+
+log = logging.getLogger(__name__)
+router = Router(name="admin")
+router.message.filter(IsAdmin())
+router.callback_query.filter(IsAdmin())
+
+PAGE_SIZE = 8
+MENU = {A_PANEL, A_STATS, A_NEW, A_ALL, A_SEARCH, A_ADMINS, A_BROADCAST, A_EXPORT, A_EXIT}
+NOT_MENU = ~F.text.in_(MENU)
+
+
+# ================================================================ menyu
+@router.message(Command("admin"))
+@router.message(F.text == A_PANEL)
+async def open_panel(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    counts = await db.count_by_status()
+    await message.answer(
+        "🛠 <b>Admin panel</b>\n\n"
+        f"🆕 Yangi murojaatlar: <b>{counts.get('new', 0)}</b>\n"
+        f"👀 Ko'rib chiqilmoqda: <b>{counts.get('reviewing', 0)}</b>\n"
+        f"⚙️ Jarayonda: <b>{counts.get('in_progress', 0)}</b>\n\n"
+        "Kerakli bo'limni tanlang 👇",
+        reply_markup=admin_menu(),
+    )
+
+
+@router.message(F.text == A_EXIT)
+async def exit_panel(message: Message, state: FSMContext, lang: str) -> None:
+    await state.clear()
+    await message.answer(t(lang, "main_menu"), reply_markup=main_menu(lang, True))
+
+
+@router.message(Command("cancel"))
+async def cmd_cancel(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer("❌ Bekor qilindi.", reply_markup=admin_menu())
+
+
+@router.callback_query(AdminCB.filter(F.action.in_({"cancel", "bc_cancel"})))
+async def cb_cancel(cb: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await cb.message.edit_text("❌ Bekor qilindi.")
+    await cb.answer()
+
+
+# ================================================================ statistika
+def _bar(part: int, total: int, width: int = 10) -> str:
+    filled = round(width * part / total) if total else 0
+    return "▰" * filled + "▱" * (width - filled)
+
+
+@router.message(F.text == A_STATS)
+async def stats(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    s = await db.stats()
+    total = s["total"] or 0
+    lines = [
+        "📊 <b>STATISTIKA</b>",
+        f"<i>{now().strftime('%d.%m.%Y %H:%M')} holatiga</i>",
+        SEP,
+        f"👥 Foydalanuvchilar: <b>{s['users']}</b> (bugun +{s['users_today']})",
+        f"📨 Jami murojaatlar: <b>{total}</b>",
+        f"   📝 Shikoyatlar: <b>{s['by_type'].get('complaint', 0)}</b>",
+        f"   💡 Takliflar: <b>{s['by_type'].get('suggestion', 0)}</b>",
+        f"   🕶 Anonim: <b>{s['anonymous']}</b>",
+        f"📅 Bugun: <b>{s['today']}</b> · 7 kun: <b>{s['week']}</b> · 30 kun: <b>{s['month']}</b>",
+        SEP,
+        "📊 <b>Holatlar bo'yicha:</b>",
+    ]
+    for st in STATUSES:
+        c = s["by_status"].get(st, 0)
+        lines.append(f"{t('uz', 'st_' + st)}: <b>{c}</b>\n<code>{_bar(c, total)}</code> {round(100 * c / total) if total else 0}%")
+    lines += [SEP, "🗂 <b>Kategoriyalar bo'yicha:</b>"]
+    if s["by_category"]:
+        lines += [f"{t('uz', 'cat_' + cat)}: <b>{c}</b>" for cat, c in s["by_category"]]
+    else:
+        lines.append("—")
+    resolved = s["by_status"].get("resolved", 0)
+    closed = resolved + s["by_status"].get("rejected", 0)
+    lines += [
+        SEP,
+        "📈 <b>Samaradorlik:</b>",
+        f"✅ Hal qilinganlar ulushi: <b>{round(100 * resolved / total) if total else 0}%</b>",
+        f"📂 Yopilganlar: <b>{closed}</b> · Ochiq: <b>{total - closed}</b>",
+        f"📩 Yuborilgan javoblar: <b>{s['replies']}</b>",
+        f"⏱ O'rtacha hal qilish vaqti: <b>{_hours(s['avg_hours'])}</b>",
+        f"⭐ O'rtacha baho: <b>{s['avg_rating']:.1f}/5</b> ({s['rated']} ta baho)" if s["avg_rating"]
+        else "⭐ O'rtacha baho: <b>—</b>",
+        SEP,
+        "🌐 <b>Tillar:</b> " + " · ".join(f"{LANG_NAMES[k]} {v}" for k, v in s["by_lang"].items() if k in LANG_NAMES),
+    ]
+    await message.answer("\n".join(lines))
+
+
+def _hours(h: float | None) -> str:
+    if h is None:
+        return "—"
+    if h < 1:
+        return f"{round(h * 60)} daqiqa"
+    if h < 48:
+        return f"{h:.1f} soat"
+    return f"{h / 24:.1f} kun"
+
+
+# ================================================================ murojaatlar ro'yxati
+async def _render_list(status: str, page: int) -> tuple[str, object]:
+    st = None if status == "all" else status
+    total = await db.count_appeals(st)
+    pages = max(1, math.ceil(total / PAGE_SIZE))
+    page = min(max(page, 0), pages - 1)
+    items = await db.list_appeals(st, page * PAGE_SIZE, PAGE_SIZE)
+    title = "📋 Barcha murojaatlar" if st is None else t("uz", f"st_{st}")
+    text = f"<b>{title}</b>\nJami: <b>{total}</b> ta · Sahifa {page + 1}/{pages}"
+    text += "\n\nKo'rish uchun murojaatni tanlang 👇" if items else "\n\n📭 Murojaatlar yo'q."
+    return text, list_kb(items, status, page, pages)
+
+
+@router.message(F.text == A_NEW)
+async def new_appeals(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    text, kb = await _render_list("new", 0)
+    await message.answer(text, reply_markup=kb)
+
+
+@router.message(F.text == A_ALL)
+async def all_appeals(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer("📂 <b>Murojaatlar</b>\n\nHolat bo'yicha filtrni tanlang:",
+                         reply_markup=filters_kb(await db.count_by_status()))
+
+
+@router.callback_query(ListCB.filter())
+async def list_cb(cb: CallbackQuery, callback_data: ListCB) -> None:
+    if callback_data.status == "filters":
+        text, kb = "📂 <b>Murojaatlar</b>\n\nHolat bo'yicha filtrni tanlang:", filters_kb(await db.count_by_status())
+    else:
+        text, kb = await _render_list(callback_data.status, callback_data.page)
+    try:
+        await cb.message.edit_text(text, reply_markup=kb)
+    except TelegramAPIError:
+        pass
+    await cb.answer()
+
+
+# ================================================================ murojaat kartochkasi
+@router.callback_query(AppealCB.filter(F.action == "view"))
+async def view_appeal(cb: CallbackQuery, callback_data: AppealCB) -> None:
+    data = await card_for(callback_data.id)
+    if not data:
+        await cb.answer("Murojaat topilmadi", show_alert=True)
+        return
+    await cb.message.answer(data[0], reply_markup=data[1])
+    await cb.answer()
+
+
+@router.callback_query(AppealCB.filter(F.action == "st"))
+async def change_status(cb: CallbackQuery, callback_data: AppealCB, bot: Bot) -> None:
+    new = callback_data.value
+    a = await db.get_appeal(callback_data.id)
+    if not a or new not in STATUSES:
+        await cb.answer("Murojaat topilmadi", show_alert=True)
+        return
+    if a["status"] == new:
+        await cb.answer("Bu holat allaqachon o'rnatilgan")
+        return
+
+    await db.set_status(a["id"], new, cb.from_user.id)
+    user = await db.get_user(a["user_id"])
+    ulang = (user or {}).get("lang") or a["lang"] or "uz"
+    delivered = True
+    try:
+        await bot.send_message(
+            a["user_id"],
+            t(ulang, "status_changed", id=a["id"], status=t(ulang, f"st_{new}"), hint=t(ulang, f"hint_{new}")),
+        )
+        if new == "resolved" and a["rating"] is None:
+            await bot.send_message(a["user_id"], t(ulang, "ask_rating"), reply_markup=rating_kb(a["id"]))
+    except TelegramAPIError:
+        delivered = False
+
+    await refresh_cards(bot, a["id"], cb.message)
+    label = t("uz", f"st_{new}")
+    if delivered:
+        await cb.answer(f"Holat o'zgartirildi: {label}\nFoydalanuvchiga xabar yuborildi ✅")
+    else:
+        await cb.answer(f"Holat o'zgartirildi: {label}\n⚠️ Foydalanuvchi botni bloklagan, xabar yetkazilmadi.",
+                        show_alert=True)
+
+
+@router.callback_query(AppealCB.filter(F.action == "reply"))
+async def reply_start(cb: CallbackQuery, callback_data: AppealCB, state: FSMContext) -> None:
+    if not await db.get_appeal(callback_data.id):
+        await cb.answer("Murojaat topilmadi", show_alert=True)
+        return
+    await state.set_state(AdminForm.reply_text)
+    await state.update_data(appeal_id=callback_data.id, card_chat=cb.message.chat.id, card_msg=cb.message.message_id)
+    await cb.message.answer(
+        f"✍️ <b>#{callback_data.id}</b> murojaatga javob matnini yuboring.\n\n"
+        "<i>Javob foydalanuvchiga uning tilidagi rasmiy shablon bilan yetkaziladi.</i>",
+        reply_markup=admin_cancel_kb(),
+    )
+    await cb.answer()
+
+
+@router.message(AdminForm.reply_text, F.text, NOT_MENU)
+async def reply_send(message: Message, state: FSMContext, bot: Bot) -> None:
+    data = await state.get_data()
+    await state.clear()
+    a = await db.get_appeal(data["appeal_id"])
+    if not a:
+        await message.answer("Murojaat topilmadi.")
+        return
+    text = message.text.strip()[:3500]
+    user = await db.get_user(a["user_id"])
+    ulang = (user or {}).get("lang") or a["lang"] or "uz"
+    try:
+        await bot.send_message(
+            a["user_id"], t(ulang, "admin_reply", id=a["id"], text=escape(text), univ=escape(config.university)))
+    except TelegramForbiddenError:
+        await message.answer("⚠️ Javob yuborilmadi: foydalanuvchi botni bloklagan.")
+        return
+    except TelegramAPIError as e:
+        await message.answer(f"⚠️ Javob yuborilmadi: {escape(str(e))}")
+        return
+    await db.add_reply(a["id"], message.from_user.id, text)
+    await message.answer(f"✅ Javob <b>#{a['id']}</b> murojaat egasiga yuborildi.")
+    await refresh_cards(bot, a["id"])
+    # Javob yozilgan bo'lsa-yu holat hali "yangi" bo'lsa, eslatma
+    if a["status"] == "new":
+        await message.answer("💡 Eslatma: murojaat holati hali «🆕 Qabul qilindi». Kartochkadan holatni yangilashingiz mumkin.")
+
+
+@router.message(AdminForm.reply_text, NOT_MENU)
+async def reply_wrong(message: Message) -> None:
+    await message.answer("⚠️ Iltimos, javobni matn ko'rinishida yuboring yoki /cancel.")
+
+
+@router.callback_query(AppealCB.filter(F.action == "hist"))
+async def history(cb: CallbackQuery, callback_data: AppealCB) -> None:
+    a = await db.get_appeal(callback_data.id)
+    if not a:
+        await cb.answer("Murojaat topilmadi", show_alert=True)
+        return
+    lines = [f"📜 <b>#{a['id']} murojaat tarixi</b>", SEP, f"🕒 {dt(a['created_at'])} — 🆕 Murojaat yuborildi"]
+    for log_ in await db.get_logs(a["id"]):
+        who = escape(log_["admin_name"] or str(log_["admin_id"]))
+        if log_["action"] == "status":
+            lines.append(f"🕒 {dt(log_['created_at'])} — {who}: holat → {t('uz', 'st_' + log_['value'])}")
+        else:
+            snippet = escape(log_["value"][:150]) + ("…" if len(log_["value"]) > 150 else "")
+            lines.append(f"🕒 {dt(log_['created_at'])} — {who}: ✍️ javob\n<blockquote>{snippet}</blockquote>")
+    if a["rating"]:
+        lines.append(f"⭐ Foydalanuvchi bahosi: {a['rating']}/5")
+    text = "\n".join(lines)
+    await cb.message.answer(text[:4000])
+    await cb.answer()
+
+
+@router.callback_query(AppealCB.filter(F.action == "file"))
+async def show_file(cb: CallbackQuery, callback_data: AppealCB, bot: Bot) -> None:
+    a = await db.get_appeal(callback_data.id)
+    if not a or not a["file_id"]:
+        await cb.answer("Fayl topilmadi", show_alert=True)
+        return
+    await send_file(bot, cb.message.chat.id, a, reply_to=cb.message.message_id)
+    await cb.answer()
+
+
+# ================================================================ qidirish
+@router.message(F.text == A_SEARCH)
+async def search_start(message: Message, state: FSMContext) -> None:
+    await state.set_state(AdminForm.search_id)
+    await message.answer("🔎 Murojaat raqamini (ID) yuboring, masalan: <code>12</code>", reply_markup=admin_cancel_kb())
+
+
+@router.message(AdminForm.search_id, F.text, NOT_MENU)
+async def search_do(message: Message, state: FSMContext) -> None:
+    raw = message.text.strip().lstrip("#")
+    if not raw.isdigit():
+        await message.answer("⚠️ Faqat raqam kiriting, masalan: <code>12</code>")
+        return
+    data = await card_for(int(raw))
+    if not data:
+        await message.answer(f"❌ #{raw} raqamli murojaat topilmadi. Boshqa raqam kiriting yoki /cancel.")
+        return
+    await state.clear()
+    await message.answer(data[0], reply_markup=data[1])
+
+
+# ================================================================ adminlar
+async def _admins_view(viewer_id: int) -> tuple[str, object]:
+    admins = await db.list_admins()
+    lines = ["👥 <b>Adminlar ro'yxati</b>", SEP]
+    for a in admins:
+        name = escape(a["full_name"] or "—")
+        uname = f" (@{escape(a['username'])})" if a["username"] else ""
+        badge = " 👑" if a["is_super"] else ""
+        lines.append(f"• {name}{uname}{badge}\n   🆔 <code>{a['user_id']}</code>")
+    lines.append(SEP)
+    if is_super(viewer_id):
+        lines.append("👑 — bosh admin (o'chirib bo'lmaydi).\nAdmin qo'shish yoki o'chirish uchun tugmalardan foydalaning.")
+    else:
+        lines.append("ℹ️ Adminlarni faqat bosh admin boshqara oladi.")
+    return "\n".join(lines), admins_kb(admins, is_super(viewer_id))
+
+
+@router.message(F.text == A_ADMINS)
+async def admins_list(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    text, kb = await _admins_view(message.from_user.id)
+    await message.answer(text, reply_markup=kb)
+
+
+@router.callback_query(AdminCB.filter(F.action == "add"))
+async def admin_add_start(cb: CallbackQuery, state: FSMContext) -> None:
+    if not is_super(cb.from_user.id):
+        await cb.answer("Faqat bosh admin uchun", show_alert=True)
+        return
+    await state.set_state(AdminForm.add_admin)
+    await cb.message.answer(
+        "➕ <b>Yangi admin qo'shish</b>\n\n"
+        "Yangi adminning Telegram <b>ID raqamini</b> yuboring yoki uning biror xabarini shu yerga <b>forward</b> qiling.\n\n"
+        "<i>ID ni @userinfobot orqali bilish mumkin. Yangi admin avval botga /start bosgan bo'lishi kerak.</i>",
+        reply_markup=admin_cancel_kb(),
+    )
+    await cb.answer()
+
+
+@router.message(AdminForm.add_admin, NOT_MENU)
+async def admin_add_do(message: Message, state: FSMContext, bot: Bot) -> None:
+    if not is_super(message.from_user.id):
+        await state.clear()
+        return
+    new_id: int | None = None
+    origin = message.forward_origin
+    if origin is not None:
+        sender = getattr(origin, "sender_user", None)
+        if sender is None:
+            await message.answer("⚠️ Bu foydalanuvchi forward sozlamalarini yopgan. Iltimos, ID raqamini yuboring.")
+            return
+        new_id = sender.id
+    elif message.text and message.text.strip().isdigit():
+        new_id = int(message.text.strip())
+    if not new_id:
+        await message.answer("⚠️ ID raqam yuboring yoki xabarni forward qiling. Bekor qilish: /cancel")
+        return
+
+    if not await db.add_admin(new_id, message.from_user.id):
+        await message.answer("ℹ️ Bu foydalanuvchi allaqachon admin.")
+        await state.clear()
+        return
+    await state.clear()
+    user = await db.get_user(new_id)
+    name = escape((user or {}).get("full_name") or str(new_id))
+    await message.answer(f"✅ <b>{name}</b> (<code>{new_id}</code>) admin etib tayinlandi.")
+    try:
+        await bot.send_message(new_id, "🎉 Siz murojaatlar botida <b>admin</b> etib tayinlandingiz!\n\n"
+                                       "Admin panelni ochish uchun /admin buyrug'ini yuboring.",
+                               reply_markup=admin_menu())
+    except TelegramAPIError:
+        await message.answer("⚠️ Yangi adminga xabar yuborilmadi — u hali botni ishga tushirmagan. "
+                             "Unga botga /start bosishini ayting.")
+    text, kb = await _admins_view(message.from_user.id)
+    await message.answer(text, reply_markup=kb)
+
+
+@router.callback_query(AdminCB.filter(F.action == "del"))
+async def admin_delete(cb: CallbackQuery, callback_data: AdminCB, bot: Bot) -> None:
+    if not is_super(cb.from_user.id):
+        await cb.answer("Faqat bosh admin uchun", show_alert=True)
+        return
+    if is_super(callback_data.id):
+        await cb.answer("Bosh adminni o'chirib bo'lmaydi", show_alert=True)
+        return
+    await db.remove_admin(callback_data.id)
+    await cb.answer("🗑 Admin o'chirildi")
+    try:
+        user = await db.get_user(callback_data.id)
+        await bot.send_message(callback_data.id, "ℹ️ Sizning admin huquqingiz bekor qilindi.",
+                               reply_markup=main_menu((user or {}).get("lang") or "uz"))
+    except TelegramAPIError:
+        pass
+    text, kb = await _admins_view(cb.from_user.id)
+    await cb.message.edit_text(text, reply_markup=kb)
+
+
+# ================================================================ xabar tarqatish
+@router.message(F.text == A_BROADCAST)
+async def broadcast_start(message: Message, state: FSMContext) -> None:
+    await state.set_state(AdminForm.broadcast)
+    await message.answer(
+        "📢 <b>Xabar tarqatish</b>\n\nBarcha foydalanuvchilarga yuboriladigan xabarni jo'nating "
+        "(matn, rasm, video, hujjat — istalgan format).",
+        reply_markup=admin_cancel_kb(),
+    )
+
+
+@router.message(AdminForm.broadcast, NOT_MENU)
+async def broadcast_preview(message: Message, state: FSMContext) -> None:
+    users = await db.all_user_ids()
+    await state.update_data(bc_chat=message.chat.id, bc_msg=message.message_id)
+    await state.set_state(AdminForm.broadcast_confirm)
+    await message.answer(f"Yuqoridagi xabar <b>{len(users)}</b> ta foydalanuvchiga yuborilsinmi?",
+                         reply_markup=broadcast_confirm_kb(len(users)))
+
+
+@router.callback_query(AdminForm.broadcast_confirm, AdminCB.filter(F.action == "bc_send"))
+async def broadcast_send(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+    data = await state.get_data()
+    await state.clear()
+    users = await db.all_user_ids()
+    await cb.message.edit_text(f"⏳ Yuborilmoqda... (0/{len(users)})")
+    await cb.answer()
+    ok = fail = 0
+    for i, uid in enumerate(users, 1):
+        try:
+            await bot.copy_message(uid, data["bc_chat"], data["bc_msg"])
+            ok += 1
+        except TelegramRetryAfter as e:
+            await asyncio.sleep(e.retry_after)
+            try:
+                await bot.copy_message(uid, data["bc_chat"], data["bc_msg"])
+                ok += 1
+            except TelegramAPIError:
+                fail += 1
+        except TelegramAPIError:
+            fail += 1
+        if i % 25 == 0:
+            try:
+                await cb.message.edit_text(f"⏳ Yuborilmoqda... ({i}/{len(users)})")
+            except TelegramAPIError:
+                pass
+        await asyncio.sleep(0.05)
+    await cb.message.edit_text(f"📢 <b>Xabar tarqatish yakunlandi</b>\n\n✅ Yetkazildi: <b>{ok}</b>\n❌ Yetkazilmadi: <b>{fail}</b>")
+
+
+# ================================================================ Excel eksport
+@router.message(F.text == A_EXPORT)
+async def export_excel(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    appeals = await db.all_appeals()
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Murojaatlar"
+    headers = ["ID", "Turi", "Kategoriya", "Holati", "Anonim", "F.I.Sh", "Telefon", "Fakultet/guruh",
+               "Telegram", "User ID", "Til", "Matn", "Fayl", "Baho", "Yuborilgan", "Yangilangan", "Yopilgan"]
+    ws.append(headers)
+    for c in ws[1]:
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="1F4E78")
+        c.alignment = Alignment(horizontal="center", vertical="center")
+    for a in appeals:
+        anon = bool(a["is_anonymous"])
+        ws.append([
+            a["id"],
+            t("uz", "type_" + a["type"])[2:],
+            t("uz", "cat_" + a["category"]).split(" ", 1)[-1],
+            t("uz", "st_" + a["status"]).split(" ", 1)[-1],
+            "Ha" if anon else "Yo'q",
+            "" if anon else a["full_name"],
+            "" if anon else a["phone"],
+            "" if anon else a["faculty"],
+            "" if anon else (f"@{a['tg_username']}" if a["tg_username"] else a["tg_name"]),
+            "" if anon else a["user_id"],
+            a["lang"],
+            a["text"],
+            "Ha" if a["file_id"] else "",
+            a["rating"],
+            a["created_at"], a["updated_at"], a["closed_at"],
+        ])
+    widths = [6, 12, 20, 18, 8, 25, 16, 28, 20, 14, 5, 60, 6, 6, 18, 18, 18]
+    for i, w in enumerate(widths):
+        ws.column_dimensions[chr(65 + i)].width = w
+    for row in ws.iter_rows(min_row=2):
+        row[11].alignment = Alignment(wrap_text=True, vertical="top")
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    name = f"murojaatlar_{now().strftime('%Y%m%d_%H%M')}.xlsx"
+    await message.answer_document(BufferedInputFile(buf.getvalue(), filename=name),
+                                  caption=f"📤 Jami <b>{len(appeals)}</b> ta murojaat")
