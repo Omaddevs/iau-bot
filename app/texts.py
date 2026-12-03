@@ -94,24 +94,56 @@ T: dict[str, dict[str, str]] = {
         "en": "💡 <b>Submitting a suggestion</b>\n\nWe will prepare your appeal in a few steps.",
     },
     "choose_category": {
-        "uz": "🗂 <b>1-qadam.</b> Murojaatingiz qaysi yo'nalishga tegishli?",
-        "ru": "🗂 <b>Шаг 1.</b> К какому направлению относится ваше обращение?",
-        "en": "🗂 <b>Step 1.</b> Which area does your appeal relate to?",
+        "uz": "🗂 <b>2-qadam.</b> Murojaatingiz qaysi yo'nalishga tegishli?",
+        "ru": "🗂 <b>Шаг 2.</b> К какому направлению относится ваше обращение?",
+        "en": "🗂 <b>Step 2.</b> Which area does your appeal relate to?",
     },
     "category_chosen": {"uz": "🗂 Kategoriya: <b>{cat}</b>", "ru": "🗂 Категория: <b>{cat}</b>", "en": "🗂 Category: <b>{cat}</b>"},
     "ask_anonymous": {
-        "uz": "🕶 <b>2-qadam.</b> Murojaatni anonim yubormoqchimisiz?\n\n"
-              "<i>Anonim murojaatda ismingiz va ma'lumotlaringiz ma'muriyatga ko'rsatilmaydi, "
-              "lekin javob baribir sizga keladi.</i>",
-        "ru": "🕶 <b>Шаг 2.</b> Хотите отправить обращение анонимно?\n\n"
-              "<i>При анонимном обращении ваши данные не показываются администрации, "
-              "но ответ всё равно придёт вам.</i>",
-        "en": "🕶 <b>Step 2.</b> Would you like to send the appeal anonymously?\n\n"
-              "<i>Your name and details are hidden from the administration, "
-              "but you will still receive the reply.</i>",
+        "uz": "🔐 <b>1-qadam. Maxfiylik</b>\n\n"
+              "Murojaatingizni qanday yubormoqchisiz?\n\n"
+              "🕶 <b>Anonim</b> — ism-familiyangiz, telefoningiz, Telegram profilingiz va ID raqamingiz "
+              "ma'muriyatga <b>ko'rsatilmaydi</b>. Ular hisobotlarga (Excel) ham tushmaydi.\n\n"
+              "👤 <b>Ism bilan</b> — ma'lumotlaringizni faqat murojaatlar bilan ishlovchi mas'ul xodimlar ko'radi. "
+              "Bu muammoni tezroq hal qilishga yordam beradi.\n\n"
+              "🛡 <b>Bot xavfsizligi:</b>\n"
+              "• Ma'muriyat sizga faqat shu bot orqali javob yozadi, shaxsiy chatingizga kira olmaydi\n"
+              "• Ma'lumotlar faqat universitet serverida saqlanadi\n"
+              "• Telegram ID raqamingiz faqat javobni sizga yetkazish uchun texnik tarzda saqlanadi\n\n"
+              "<i>Tanlang 👇</i>",
+        "ru": "🔐 <b>Шаг 1. Конфиденциальность</b>\n\n"
+              "Как вы хотите отправить обращение?\n\n"
+              "🕶 <b>Анонимно</b> — ваши ФИО, телефон, профиль Telegram и ID <b>не показываются</b> администрации "
+              "и не попадают в отчёты (Excel).\n\n"
+              "👤 <b>От своего имени</b> — ваши данные видят только ответственные сотрудники, работающие с обращениями. "
+              "Это помогает быстрее решить вопрос.\n\n"
+              "🛡 <b>Безопасность бота:</b>\n"
+              "• Администрация отвечает вам только через этот бот и не получает доступа к вашим личным чатам\n"
+              "• Данные хранятся только на сервере университета\n"
+              "• Ваш Telegram ID хранится технически — только чтобы доставить вам ответ\n\n"
+              "<i>Выберите 👇</i>",
+        "en": "🔐 <b>Step 1. Privacy</b>\n\n"
+              "How would you like to send your appeal?\n\n"
+              "🕶 <b>Anonymously</b> — your name, phone, Telegram profile and ID are <b>not shown</b> to the administration "
+              "and are not included in reports (Excel).\n\n"
+              "👤 <b>With your name</b> — your details are seen only by the staff responsible for appeals. "
+              "This helps resolve the issue faster.\n\n"
+              "🛡 <b>Bot security:</b>\n"
+              "• The administration replies only through this bot and has no access to your private chats\n"
+              "• Data is stored only on the university's server\n"
+              "• Your Telegram ID is stored technically, only to deliver the reply to you\n\n"
+              "<i>Choose 👇</i>",
     },
-    "anon_chosen_yes": {"uz": "🕶 Anonim murojaat", "ru": "🕶 Анонимное обращение", "en": "🕶 Anonymous appeal"},
-    "anon_chosen_no": {"uz": "👤 Ism bilan murojaat", "ru": "👤 Обращение от своего имени", "en": "👤 Appeal with name"},
+    "anon_chosen_yes": {
+        "uz": "🕶 <b>Anonim murojaat tanlandi.</b>\nShaxsingiz ma'muriyatga ko'rsatilmaydi, javob esa shu botga keladi. ✅",
+        "ru": "🕶 <b>Выбрано анонимное обращение.</b>\nВаша личность не будет показана администрации, а ответ придёт в этот бот. ✅",
+        "en": "🕶 <b>Anonymous appeal selected.</b>\nYour identity will not be shown to the administration; the reply will arrive in this bot. ✅",
+    },
+    "anon_chosen_no": {
+        "uz": "👤 <b>Ism bilan murojaat tanlandi.</b>\nMa'lumotlaringizni faqat mas'ul xodimlar ko'radi. ✅",
+        "ru": "👤 <b>Выбрано обращение от своего имени.</b>\nВаши данные увидят только ответственные сотрудники. ✅",
+        "en": "👤 <b>Appeal with your name selected.</b>\nOnly the responsible staff will see your details. ✅",
+    },
     "ask_name": {
         "uz": "👤 To'liq ism-familiyangizni kiriting:\n<i>Masalan: Aliyev Vali</i>",
         "ru": "👤 Введите ваши полные фамилию и имя:\n<i>Например: Алиев Вали</i>",

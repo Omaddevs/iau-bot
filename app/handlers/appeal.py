@@ -37,18 +37,10 @@ async def start_appeal(message: Message, state: FSMContext, lang: str) -> None:
     kind = "complaint" if message.text in variants("btn_complaint") else "suggestion"
     await state.clear()
     await state.update_data(type=kind)
-    await state.set_state(AppealForm.category)
-    await message.answer(t(lang, f"start_{kind}"), reply_markup=cancel_kb(lang))
-    await message.answer(t(lang, "choose_category"), reply_markup=categories_kb(lang))
-
-
-@router.callback_query(AppealForm.category, CatCB.filter(F.key.in_(CATEGORIES)))
-async def choose_category(cb: CallbackQuery, callback_data: CatCB, state: FSMContext, lang: str) -> None:
-    await state.update_data(category=callback_data.key)
-    await cb.message.edit_text(t(lang, "category_chosen", cat=t(lang, f"cat_{callback_data.key}")))
+    # 1-qadam: avval anonimlik va xavfsizlik haqida
     await state.set_state(AppealForm.anonymous)
-    await cb.message.answer(t(lang, "ask_anonymous"), reply_markup=anon_kb(lang))
-    await cb.answer()
+    await message.answer(t(lang, f"start_{kind}"), reply_markup=cancel_kb(lang))
+    await message.answer(t(lang, "ask_anonymous"), reply_markup=anon_kb(lang))
 
 
 @router.callback_query(AppealForm.anonymous, AnonCB.filter())
@@ -57,7 +49,18 @@ async def choose_anonymous(cb: CallbackQuery, callback_data: AnonCB, state: FSMC
     await state.update_data(is_anonymous=anon)
     await cb.message.edit_text(t(lang, "anon_chosen_yes" if anon else "anon_chosen_no"))
     await cb.answer()
-    if anon:
+    # 2-qadam: kategoriya
+    await state.set_state(AppealForm.category)
+    await cb.message.answer(t(lang, "choose_category"), reply_markup=categories_kb(lang))
+
+
+@router.callback_query(AppealForm.category, CatCB.filter(F.key.in_(CATEGORIES)))
+async def choose_category(cb: CallbackQuery, callback_data: CatCB, state: FSMContext, lang: str) -> None:
+    await state.update_data(category=callback_data.key)
+    await cb.message.edit_text(t(lang, "category_chosen", cat=t(lang, f"cat_{callback_data.key}")))
+    await cb.answer()
+    data = await state.get_data()
+    if data.get("is_anonymous"):
         await ask_text(cb.message, state, lang)
     else:
         await state.set_state(AppealForm.full_name)
