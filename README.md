@@ -34,7 +34,10 @@ python bot.py
 - 📊 Statistika: turlar, holatlar, kategoriyalar, davrlar, o'rtacha hal qilish vaqti, o'rtacha baho
 - 👥 Adminlar: qo'shish (ID yoki forward orqali) va o'chirish. Buni faqat bosh admin qila oladi
 - 📢 Barcha foydalanuvchilarga xabar yuborish
-- 📤 Excel eksport
+- 📤 **Excel eksport filtrlar bilan.** Tur, holat, kategoriya, davr (bugun, kecha, 7 yoki 30 kun, shu yoki o'tgan oy, shu yil, ixtiyoriy sana oralig'i) va anonimlik bo'yicha filtrlanadi. Panel filtrga mos murojaatlar sonini darhol ko'rsatadi. Fayldagi varaqlar:
+  - **Umumiy statistika**: asosiy ko'rsatkichlar; holat, kategoriya, oylar va fakultetlar bo'yicha jadvallar va 3 ta diagramma
+  - **Barcha murojaatlar**, **Shikoyatlar**, **Takliflar**: Excel jadvallari, ularda saralash va filtrlash ishlaydi. Holatlar rangli, sanalar Excel sana formatida
+  - **Javoblar tarixi**: kim, qachon, qaysi holatni qo'ygani yoki qanday javob yozgani
 
 Anonim murojaatlarda yuboruvchining ma'lumotlari adminlarga ko'rsatilmaydi va Excelga ham yozilmaydi.
 

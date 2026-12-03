@@ -242,6 +242,51 @@ async def all_appeals() -> list[dict]:
     return await _all("SELECT * FROM appeals ORDER BY id")
 
 
+def _filter_sql(f: dict) -> tuple[str, list]:
+    """Eksport filtri -> SQL WHERE. f: type, status, cat, anon, date_from, date_to."""
+    where, params = [], []
+    if f.get("type", "all") != "all":
+        where.append("a.type=?"); params.append(f["type"])
+    if f.get("status", "all") != "all":
+        where.append("a.status=?"); params.append(f["status"])
+    if f.get("cat", "all") != "all":
+        where.append("a.category=?"); params.append(f["cat"])
+    if f.get("anon", "all") == "anon":
+        where.append("a.is_anonymous=1")
+    elif f.get("anon", "all") == "named":
+        where.append("a.is_anonymous=0")
+    if f.get("date_from"):
+        where.append("a.created_at>=?"); params.append(f["date_from"])
+    if f.get("date_to"):
+        where.append("a.created_at<?"); params.append(f["date_to"])
+    return (" WHERE " + " AND ".join(where)) if where else "", params
+
+
+async def count_filtered(f: dict) -> int:
+    w, p = _filter_sql(f)
+    return await _scalar(f"SELECT COUNT(*) FROM appeals a{w}", tuple(p))
+
+
+async def query_filtered(f: dict) -> list[dict]:
+    w, p = _filter_sql(f)
+    return await _all(
+        f"""SELECT a.*,
+               (SELECT COUNT(*) FROM appeal_logs l WHERE l.appeal_id=a.id AND l.action='reply') AS replies_count,
+               (SELECT l.value FROM appeal_logs l WHERE l.appeal_id=a.id AND l.action='reply'
+                ORDER BY l.id DESC LIMIT 1) AS last_reply
+            FROM appeals a{w} ORDER BY a.id""", tuple(p))
+
+
+async def logs_for(appeal_ids: list[int]) -> list[dict]:
+    if not appeal_ids:
+        return []
+    marks = ",".join("?" * len(appeal_ids))
+    return await _all(
+        f"""SELECT l.*, u.full_name AS admin_name FROM appeal_logs l
+            LEFT JOIN users u ON u.user_id=l.admin_id
+            WHERE l.appeal_id IN ({marks}) ORDER BY l.appeal_id, l.id""", tuple(appeal_ids))
+
+
 async def save_notif(appeal_id: int, chat_id: int, message_id: int) -> None:
     await _exec("INSERT OR IGNORE INTO notif_messages VALUES (?, ?, ?)", (appeal_id, chat_id, message_id))
 

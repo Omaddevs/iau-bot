@@ -1,25 +1,28 @@
 """Admin panel: murojaatlarni boshqarish, statistika, adminlar, xabar tarqatish, eksport."""
 import asyncio
-import io
 import logging
 import math
+import re
+from datetime import datetime
 from html import escape
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import BufferedInputFile, CallbackQuery, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from app import db
+from app import excel as xl
 from app.config import config, now
 from app.keyboards import (A_ADMINS, A_ALL, A_BROADCAST, A_EXIT, A_EXPORT, A_NEW, A_PANEL, A_SEARCH, A_STATS,
-                           AdminCB, AppealCB, ListCB, admin_cancel_kb, admin_menu, admins_kb,
+                           AdminCB, AppealCB, ExportCB, ListCB, admin_cancel_kb, admin_menu, admins_kb,
                            broadcast_confirm_kb, filters_kb, list_kb, main_menu, rating_kb)
 from app.middlewares import IsAdmin, is_super
 from app.services import SEP, card_for, dt, refresh_cards, send_file
 from app.states import AdminForm
-from app.texts import LANG_NAMES, STATUSES, t
+from app.texts import CATEGORIES, LANG_NAMES, STATUSES, t
 
 log = logging.getLogger(__name__)
 router = Router(name="admin")
@@ -457,53 +460,146 @@ async def broadcast_send(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None
     await cb.message.edit_text(f"📢 <b>Xabar tarqatish yakunlandi</b>\n\n✅ Yetkazildi: <b>{ok}</b>\n❌ Yetkazilmadi: <b>{fail}</b>")
 
 
-# ================================================================ Excel eksport
+# ================================================================ Excel eksport (filtrlar bilan)
+FILTER_OPTIONS: dict[str, list[tuple[str, str]]] = {
+    "type": list(xl.TYPE_LABELS.items()),
+    "status": [("all", "Hammasi")] + [(s, t("uz", f"st_{s}")) for s in STATUSES],
+    "cat": [("all", "Hammasi")] + [(c, t("uz", f"cat_{c}")) for c in CATEGORIES],
+    "period": list(xl.PERIOD_LABELS.items()),
+    "anon": list(xl.ANON_LABELS.items()),
+}
+FILTER_TITLES = {"type": "📌 Turi", "status": "📊 Holat", "cat": "🗂 Kategoriya",
+                 "period": "📅 Davr", "anon": "🕶 Yuboruvchi"}
+
+
+def _filter_value_label(f: dict, key: str) -> str:
+    if key == "period":
+        return xl.period_label(f)
+    return dict(FILTER_OPTIONS[key]).get(f[key], "Hammasi")
+
+
+async def _get_filter(state: FSMContext) -> dict:
+    data = await state.get_data()
+    return {**xl.DEFAULT_FILTER, **data.get("exf", {})}
+
+
+async def _export_panel(f: dict) -> tuple[str, InlineKeyboardMarkup]:
+    count = await db.count_filtered(xl.resolve_period(f))
+    lines = ["📤 <b>Excel eksport</b>", "Filtrlarni sozlang va «Yuklab olish» tugmasini bosing.", SEP]
+    lines += [f"{FILTER_TITLES[k]}: <b>{escape(_filter_value_label(f, k))}</b>" for k in FILTER_TITLES]
+    lines += [SEP, f"🔢 Filtrga mos murojaatlar: <b>{count}</b> ta",
+              "", "<i>Faylda: umumiy statistika va diagrammalar, barcha murojaatlar, "
+              "shikoyatlar va takliflar alohida varaqda, javoblar tarixi.</i>"]
+    rows = [[InlineKeyboardButton(text=f"{FILTER_TITLES[k]} ›", callback_data=ExportCB(action="open", f=k).pack())]
+            for k in FILTER_TITLES]
+    rows.append([
+        InlineKeyboardButton(text=f"📥 Yuklab olish ({count})", callback_data=ExportCB(action="dl").pack()),
+        InlineKeyboardButton(text="♻️ Tozalash", callback_data=ExportCB(action="reset").pack()),
+    ])
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _options_kb(f: dict, key: str) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for value, label in FILTER_OPTIONS[key]:
+        mark = "✅ " if f[key] == value else ""
+        b.button(text=f"{mark}{label}", callback_data=ExportCB(action="set", f=key, v=value))
+    if key == "period":
+        mark = "✅ " if f["period"] == "custom" else ""
+        b.button(text=f"{mark}🗓 Boshqa sana oralig'i…", callback_data=ExportCB(action="custom"))
+    b.button(text="🔙 Orqaga", callback_data=ExportCB(action="menu"))
+    b.adjust(2)
+    return b.as_markup()
+
+
 @router.message(F.text == A_EXPORT)
-async def export_excel(message: Message, state: FSMContext) -> None:
-    await state.clear()
-    from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font, PatternFill
+async def export_start(message: Message, state: FSMContext) -> None:
+    f = await _get_filter(state)
+    await state.set_state(None)
+    text, kb = await _export_panel(f)
+    await message.answer(text, reply_markup=kb)
 
-    appeals = await db.all_appeals()
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Murojaatlar"
-    headers = ["ID", "Turi", "Kategoriya", "Holati", "Anonim", "F.I.Sh", "Telefon", "Fakultet/guruh",
-               "Telegram", "User ID", "Til", "Matn", "Fayl", "Baho", "Yuborilgan", "Yangilangan", "Yopilgan"]
-    ws.append(headers)
-    for c in ws[1]:
-        c.font = Font(bold=True, color="FFFFFF")
-        c.fill = PatternFill("solid", fgColor="1F4E78")
-        c.alignment = Alignment(horizontal="center", vertical="center")
-    for a in appeals:
-        anon = bool(a["is_anonymous"])
-        ws.append([
-            a["id"],
-            t("uz", "type_" + a["type"])[2:],
-            t("uz", "cat_" + a["category"]).split(" ", 1)[-1],
-            t("uz", "st_" + a["status"]).split(" ", 1)[-1],
-            "Ha" if anon else "Yo'q",
-            "" if anon else a["full_name"],
-            "" if anon else a["phone"],
-            "" if anon else a["faculty"],
-            "" if anon else (f"@{a['tg_username']}" if a["tg_username"] else a["tg_name"]),
-            "" if anon else a["user_id"],
-            a["lang"],
-            a["text"],
-            "Ha" if a["file_id"] else "",
-            a["rating"],
-            a["created_at"], a["updated_at"], a["closed_at"],
-        ])
-    widths = [6, 12, 20, 18, 8, 25, 16, 28, 20, 14, 5, 60, 6, 6, 18, 18, 18]
-    for i, w in enumerate(widths):
-        ws.column_dimensions[chr(65 + i)].width = w
-    for row in ws.iter_rows(min_row=2):
-        row[11].alignment = Alignment(wrap_text=True, vertical="top")
-    ws.freeze_panes = "A2"
-    ws.auto_filter.ref = ws.dimensions
 
-    buf = io.BytesIO()
-    wb.save(buf)
-    name = f"murojaatlar_{now().strftime('%Y%m%d_%H%M')}.xlsx"
-    await message.answer_document(BufferedInputFile(buf.getvalue(), filename=name),
-                                  caption=f"📤 Jami <b>{len(appeals)}</b> ta murojaat")
+@router.callback_query(ExportCB.filter())
+async def export_cb(cb: CallbackQuery, callback_data: ExportCB, state: FSMContext) -> None:
+    f = await _get_filter(state)
+    action = callback_data.action
+
+    if action == "open" and callback_data.f in FILTER_OPTIONS:
+        await cb.message.edit_text(f"{FILTER_TITLES[callback_data.f]} — tanlang:",
+                                   reply_markup=_options_kb(f, callback_data.f))
+        await cb.answer()
+        return
+    if action == "custom":
+        await state.set_state(AdminForm.export_range)
+        await cb.message.answer(
+            "🗓 Sana oralig'ini yuboring:\n<code>01.11.2026-30.11.2026</code>\n\n"
+            "Bitta kun uchun bitta sana yetarli: <code>15.11.2026</code>",
+            reply_markup=admin_cancel_kb())
+        await cb.answer()
+        return
+    if action == "dl":
+        await cb.answer("⏳ Fayl tayyorlanmoqda...")
+        await _send_export(cb.message, f)
+        return
+
+    if action == "set" and callback_data.f in FILTER_OPTIONS:
+        if callback_data.v in dict(FILTER_OPTIONS[callback_data.f]):
+            f[callback_data.f] = callback_data.v
+    elif action == "reset":
+        f = dict(xl.DEFAULT_FILTER)
+    await state.update_data(exf=f)
+    text, kb = await _export_panel(f)
+    try:
+        await cb.message.edit_text(text, reply_markup=kb)
+    except TelegramAPIError:
+        pass
+    await cb.answer()
+
+
+def _parse_date(s: str) -> datetime | None:
+    for pattern in ("%d.%m.%Y", "%Y-%m-%d", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(s.strip(), pattern)
+        except ValueError:
+            continue
+    return None
+
+
+@router.message(AdminForm.export_range, F.text, NOT_MENU)
+async def export_range(message: Message, state: FSMContext) -> None:
+    parts = re.findall(r"\d{1,4}[./-]\d{1,2}[./-]\d{1,4}", message.text)
+    dates = [_parse_date(p) for p in parts[:2]]
+    if not dates or any(d is None for d in dates):
+        await message.answer("⚠️ Format noto'g'ri. Masalan: <code>01.11.2026-30.11.2026</code>")
+        return
+    start, end = dates[0], dates[-1]
+    if end < start:
+        start, end = end, start
+    f = await _get_filter(state)
+    f.update(period="custom", custom_from=start.strftime("%d.%m.%Y"), custom_to=end.strftime("%d.%m.%Y"))
+    await state.set_state(None)
+    await state.update_data(exf=f)
+    text, kb = await _export_panel(f)
+    await message.answer(text, reply_markup=kb)
+
+
+async def _send_export(message: Message, f: dict) -> None:
+    rf = xl.resolve_period(f)
+    appeals = await db.query_filtered(rf)
+    if not appeals:
+        await message.answer("📭 Tanlangan filtr bo'yicha murojaatlar topilmadi.")
+        return
+    logs = await db.logs_for([a["id"] for a in appeals])
+    data = await asyncio.to_thread(xl.build_workbook, appeals, logs, f)
+    parts = ["murojaatlar"]
+    if f["type"] != "all":
+        parts.append("shikoyatlar" if f["type"] == "complaint" else "takliflar")
+    if f["status"] != "all":
+        parts.append(f["status"])
+    if f["cat"] != "all":
+        parts.append(f["cat"])
+    parts.append(now().strftime("%Y%m%d_%H%M"))
+    caption = (f"📤 <b>Excel hisobot</b>\n\n🔢 Murojaatlar: <b>{len(appeals)}</b> ta\n"
+               f"🔎 {escape(xl.describe(f))}")
+    await message.answer_document(BufferedInputFile(data, filename="_".join(parts) + ".xlsx"), caption=caption[:1024])

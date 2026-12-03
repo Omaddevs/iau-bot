@@ -42,6 +42,12 @@ class ListCB(CallbackData, prefix="ls"):
     page: int = 0
 
 
+class ExportCB(CallbackData, prefix="ex"):
+    action: str  # menu | open | set | custom | dl | reset
+    f: str = ""  # type | status | cat | period | anon
+    v: str = ""
+
+
 class AdminCB(CallbackData, prefix="adm"):
     action: str  # add | del | cancel | bc_send | bc_cancel
     id: int = 0
