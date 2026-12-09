@@ -14,19 +14,22 @@ T: dict[str, dict[str, str]] = {
     },
     "welcome": {
         "uz": "Assalomu alaykum, <b>{name}</b>! 👋\n\n"
-              "<b>{univ}</b> murojaatlar botiga xush kelibsiz.\n\n"
-              "Bu yerda siz shikoyat yoki taklifingizni to'g'ridan-to'g'ri universitet ma'muriyatiga "
-              "yuborishingiz mumkin. Har bir murojaat ko'rib chiqiladi va uning holati haqida sizga xabar beriladi.\n\n"
-              "Quyidagi menyudan kerakli bo'limni tanlang 👇",
+              "<b>Rektorga murojaat botiga xush kelibsiz!</b>\n\n"
+              "Ushbu bot orqali siz universitetimiz rektoriga o‘z murojaatlaringiz, takliflaringiz, "
+              "shikoyatlaringiz va savollaringizni to‘g‘ridan-to‘g‘ri yuborishingiz mumkin.\n\n"
+              "Har bir murojaat belgilangan tartibda ko‘rib chiqiladi va uning natijasi yuzasidan sizga xabar beriladi.\n\n"
+              "Quyidagi menyudan kerakli bo‘limni tanlang 👇",
         "ru": "Здравствуйте, <b>{name}</b>! 👋\n\n"
-              "Добро пожаловать в бот обращений <b>{univ}</b>.\n\n"
-              "Здесь вы можете направить жалобу или предложение напрямую администрации университета. "
-              "Каждое обращение будет рассмотрено, а о его статусе вы получите уведомление.\n\n"
+              "<b>Добро пожаловать в бот обращений к ректору!</b>\n\n"
+              "С помощью этого бота вы можете напрямую направить ректору нашего университета свои обращения, "
+              "предложения, жалобы и вопросы.\n\n"
+              "Каждое обращение рассматривается в установленном порядке, и о его результате вам будет сообщено.\n\n"
               "Выберите нужный раздел в меню ниже 👇",
         "en": "Hello, <b>{name}</b>! 👋\n\n"
-              "Welcome to the <b>{univ}</b> appeals bot.\n\n"
-              "Here you can send a complaint or a suggestion directly to the university administration. "
-              "Every appeal is reviewed, and you will be notified about its status.\n\n"
+              "<b>Welcome to the Rector's appeals bot!</b>\n\n"
+              "With this bot you can send your appeals, suggestions, complaints and questions "
+              "directly to the rector of our university.\n\n"
+              "Every appeal is reviewed in the established order, and you will be informed of the outcome.\n\n"
               "Choose a section from the menu below 👇",
     },
     "main_menu": {"uz": "🏠 Asosiy menyu", "ru": "🏠 Главное меню", "en": "🏠 Main menu"},
