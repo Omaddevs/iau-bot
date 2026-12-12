@@ -18,8 +18,8 @@ from app import excel as xl
 from app.config import config, now
 from app.keyboards import (A_ADMINS, A_ALL, A_BROADCAST, A_EXIT, A_EXPORT, A_NEW, A_PANEL, A_SEARCH, A_STATS,
                            AdminCB, AppealCB, ExportCB, ListCB, admin_cancel_kb, admin_menu, admins_kb,
-                           broadcast_confirm_kb, filters_kb, list_kb, main_menu, rating_kb)
-from app.middlewares import IsAdmin, is_super
+                           broadcast_confirm_kb, filters_kb, list_kb, main_menu, owner_menu, rating_kb)
+from app.middlewares import IsAdmin, IsOperator, is_super
 from app.services import SEP, card_for, dt, refresh_cards, send_file
 from app.states import AdminForm
 from app.texts import CATEGORIES, LANG_NAMES, STATUSES, t
@@ -28,6 +28,11 @@ log = logging.getLogger(__name__)
 router = Router(name="admin")
 router.message.filter(IsAdmin())
 router.callback_query.filter(IsAdmin())
+# Murojaatlar bilan ishlash — faqat operator-adminlar (bosh admin emas)
+ops = Router(name="operator")
+ops.message.filter(IsOperator())
+ops.callback_query.filter(IsOperator())
+router.include_router(ops)
 
 PAGE_SIZE = 8
 MENU = {A_PANEL, A_STATS, A_NEW, A_ALL, A_SEARCH, A_ADMINS, A_BROADCAST, A_EXPORT, A_EXIT}
@@ -37,16 +42,23 @@ NOT_MENU = ~F.text.in_(MENU)
 # ================================================================ menyu
 @router.message(Command("admin"))
 @router.message(F.text == A_PANEL)
-async def open_panel(message: Message, state: FSMContext) -> None:
+async def open_panel(message: Message, state: FSMContext, is_operator: bool = False) -> None:
     await state.clear()
     counts = await db.count_by_status()
+    summary = (f"🆕 Yangi murojaatlar: <b>{counts.get('new', 0)}</b>\n"
+               f"👀 Ko'rib chiqilmoqda: <b>{counts.get('reviewing', 0)}</b>\n"
+               f"⚙️ Jarayonda: <b>{counts.get('in_progress', 0)}</b>\n\n")
+    if is_operator:
+        await message.answer("🛠 <b>Admin panel</b>\n\n" + summary + "Kerakli bo'limni tanlang 👇",
+                             reply_markup=admin_menu())
+        return
+    ops_count = len(await db.operator_ids())
     await message.answer(
-        "🛠 <b>Admin panel</b>\n\n"
-        f"🆕 Yangi murojaatlar: <b>{counts.get('new', 0)}</b>\n"
-        f"👀 Ko'rib chiqilmoqda: <b>{counts.get('reviewing', 0)}</b>\n"
-        f"⚙️ Jarayonda: <b>{counts.get('in_progress', 0)}</b>\n\n"
-        "Kerakli bo'limni tanlang 👇",
-        reply_markup=admin_menu(),
+        "👑 <b>Bosh admin paneli</b>\n\n" + summary
+        + f"📨 Murojaatlarni qabul qiluvchi adminlar: <b>{ops_count}</b> ta\n"
+        + ("" if ops_count else "⚠️ Hozir murojaatlarni hech kim qabul qilmayapti, «👥 Adminlar» bo'limidan admin qo'shing.\n")
+        + "\nKerakli bo'limni tanlang 👇",
+        reply_markup=owner_menu(),
     )
 
 
@@ -57,9 +69,9 @@ async def exit_panel(message: Message, state: FSMContext, lang: str) -> None:
 
 
 @router.message(Command("cancel"))
-async def cmd_cancel(message: Message, state: FSMContext) -> None:
+async def cmd_cancel(message: Message, state: FSMContext, is_operator: bool = False) -> None:
     await state.clear()
-    await message.answer("❌ Bekor qilindi.", reply_markup=admin_menu())
+    await message.answer("❌ Bekor qilindi.", reply_markup=admin_menu() if is_operator else owner_menu())
 
 
 @router.callback_query(AdminCB.filter(F.action.in_({"cancel", "bc_cancel"})))
@@ -141,21 +153,21 @@ async def _render_list(status: str, page: int) -> tuple[str, object]:
     return text, list_kb(items, status, page, pages)
 
 
-@router.message(F.text == A_NEW)
+@ops.message(F.text == A_NEW)
 async def new_appeals(message: Message, state: FSMContext) -> None:
     await state.clear()
     text, kb = await _render_list("new", 0)
     await message.answer(text, reply_markup=kb)
 
 
-@router.message(F.text == A_ALL)
+@ops.message(F.text == A_ALL)
 async def all_appeals(message: Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer("📂 <b>Murojaatlar</b>\n\nHolat bo'yicha filtrni tanlang:",
                          reply_markup=filters_kb(await db.count_by_status()))
 
 
-@router.callback_query(ListCB.filter())
+@ops.callback_query(ListCB.filter())
 async def list_cb(cb: CallbackQuery, callback_data: ListCB) -> None:
     if callback_data.status == "filters":
         text, kb = "📂 <b>Murojaatlar</b>\n\nHolat bo'yicha filtrni tanlang:", filters_kb(await db.count_by_status())
@@ -169,7 +181,7 @@ async def list_cb(cb: CallbackQuery, callback_data: ListCB) -> None:
 
 
 # ================================================================ murojaat kartochkasi
-@router.callback_query(AppealCB.filter(F.action == "view"))
+@ops.callback_query(AppealCB.filter(F.action == "view"))
 async def view_appeal(cb: CallbackQuery, callback_data: AppealCB) -> None:
     data = await card_for(callback_data.id)
     if not data:
@@ -179,7 +191,7 @@ async def view_appeal(cb: CallbackQuery, callback_data: AppealCB) -> None:
     await cb.answer()
 
 
-@router.callback_query(AppealCB.filter(F.action == "st"))
+@ops.callback_query(AppealCB.filter(F.action == "st"))
 async def change_status(cb: CallbackQuery, callback_data: AppealCB, bot: Bot) -> None:
     new = callback_data.value
     a = await db.get_appeal(callback_data.id)
@@ -213,7 +225,7 @@ async def change_status(cb: CallbackQuery, callback_data: AppealCB, bot: Bot) ->
                         show_alert=True)
 
 
-@router.callback_query(AppealCB.filter(F.action == "reply"))
+@ops.callback_query(AppealCB.filter(F.action == "reply"))
 async def reply_start(cb: CallbackQuery, callback_data: AppealCB, state: FSMContext) -> None:
     if not await db.get_appeal(callback_data.id):
         await cb.answer("Murojaat topilmadi", show_alert=True)
@@ -228,7 +240,7 @@ async def reply_start(cb: CallbackQuery, callback_data: AppealCB, state: FSMCont
     await cb.answer()
 
 
-@router.message(AdminForm.reply_text, F.text, NOT_MENU)
+@ops.message(AdminForm.reply_text, F.text, NOT_MENU)
 async def reply_send(message: Message, state: FSMContext, bot: Bot) -> None:
     data = await state.get_data()
     await state.clear()
@@ -256,12 +268,12 @@ async def reply_send(message: Message, state: FSMContext, bot: Bot) -> None:
         await message.answer("💡 Eslatma: murojaat holati hali «🆕 Qabul qilindi». Kartochkadan holatni yangilashingiz mumkin.")
 
 
-@router.message(AdminForm.reply_text, NOT_MENU)
+@ops.message(AdminForm.reply_text, NOT_MENU)
 async def reply_wrong(message: Message) -> None:
     await message.answer("⚠️ Iltimos, javobni matn ko'rinishida yuboring yoki /cancel.")
 
 
-@router.callback_query(AppealCB.filter(F.action == "hist"))
+@ops.callback_query(AppealCB.filter(F.action == "hist"))
 async def history(cb: CallbackQuery, callback_data: AppealCB) -> None:
     a = await db.get_appeal(callback_data.id)
     if not a:
@@ -282,7 +294,7 @@ async def history(cb: CallbackQuery, callback_data: AppealCB) -> None:
     await cb.answer()
 
 
-@router.callback_query(AppealCB.filter(F.action == "file"))
+@ops.callback_query(AppealCB.filter(F.action == "file"))
 async def show_file(cb: CallbackQuery, callback_data: AppealCB, bot: Bot) -> None:
     a = await db.get_appeal(callback_data.id)
     if not a or not a["file_id"]:
@@ -293,13 +305,13 @@ async def show_file(cb: CallbackQuery, callback_data: AppealCB, bot: Bot) -> Non
 
 
 # ================================================================ qidirish
-@router.message(F.text == A_SEARCH)
+@ops.message(F.text == A_SEARCH)
 async def search_start(message: Message, state: FSMContext) -> None:
     await state.set_state(AdminForm.search_id)
     await message.answer("🔎 Murojaat raqamini (ID) yuboring, masalan: <code>12</code>", reply_markup=admin_cancel_kb())
 
 
-@router.message(AdminForm.search_id, F.text, NOT_MENU)
+@ops.message(AdminForm.search_id, F.text, NOT_MENU)
 async def search_do(message: Message, state: FSMContext) -> None:
     raw = message.text.strip().lstrip("#")
     if not raw.isdigit():
@@ -320,11 +332,12 @@ async def _admins_view(viewer_id: int) -> tuple[str, object]:
     for a in admins:
         name = escape(a["full_name"] or "—")
         uname = f" (@{escape(a['username'])})" if a["username"] else ""
-        badge = " 👑" if a["is_super"] else ""
-        lines.append(f"• {name}{uname}{badge}\n   🆔 <code>{a['user_id']}</code>")
+        role = "👑 bosh admin — statistika va adminlar" if a["is_super"] else "📨 murojaatlarni qabul qiladi"
+        lines.append(f"• {name}{uname}\n   {role}\n   🆔 <code>{a['user_id']}</code>")
     lines.append(SEP)
     if is_super(viewer_id):
-        lines.append("👑 — bosh admin (o'chirib bo'lmaydi).\nAdmin qo'shish yoki o'chirish uchun tugmalardan foydalaning.")
+        lines.append("Yangi murojaatlar faqat 📨 belgili adminlarga yuboriladi.\n"
+                     "Admin qo'shish yoki o'chirish uchun tugmalardan foydalaning.")
     else:
         lines.append("ℹ️ Adminlarni faqat bosh admin boshqara oladi.")
     return "\n".join(lines), admins_kb(admins, is_super(viewer_id))
@@ -411,7 +424,7 @@ async def admin_delete(cb: CallbackQuery, callback_data: AdminCB, bot: Bot) -> N
 
 
 # ================================================================ xabar tarqatish
-@router.message(F.text == A_BROADCAST)
+@ops.message(F.text == A_BROADCAST)
 async def broadcast_start(message: Message, state: FSMContext) -> None:
     await state.set_state(AdminForm.broadcast)
     await message.answer(
@@ -421,7 +434,7 @@ async def broadcast_start(message: Message, state: FSMContext) -> None:
     )
 
 
-@router.message(AdminForm.broadcast, NOT_MENU)
+@ops.message(AdminForm.broadcast, NOT_MENU)
 async def broadcast_preview(message: Message, state: FSMContext) -> None:
     users = await db.all_user_ids()
     await state.update_data(bc_chat=message.chat.id, bc_msg=message.message_id)
@@ -430,7 +443,7 @@ async def broadcast_preview(message: Message, state: FSMContext) -> None:
                          reply_markup=broadcast_confirm_kb(len(users)))
 
 
-@router.callback_query(AdminForm.broadcast_confirm, AdminCB.filter(F.action == "bc_send"))
+@ops.callback_query(AdminForm.broadcast_confirm, AdminCB.filter(F.action == "bc_send"))
 async def broadcast_send(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     data = await state.get_data()
     await state.clear()
@@ -512,7 +525,7 @@ def _options_kb(f: dict, key: str) -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-@router.message(F.text == A_EXPORT)
+@ops.message(F.text == A_EXPORT)
 async def export_start(message: Message, state: FSMContext) -> None:
     f = await _get_filter(state)
     await state.set_state(None)
@@ -520,7 +533,7 @@ async def export_start(message: Message, state: FSMContext) -> None:
     await message.answer(text, reply_markup=kb)
 
 
-@router.callback_query(ExportCB.filter())
+@ops.callback_query(ExportCB.filter())
 async def export_cb(cb: CallbackQuery, callback_data: ExportCB, state: FSMContext) -> None:
     f = await _get_filter(state)
     action = callback_data.action
@@ -566,7 +579,7 @@ def _parse_date(s: str) -> datetime | None:
     return None
 
 
-@router.message(AdminForm.export_range, F.text, NOT_MENU)
+@ops.message(AdminForm.export_range, F.text, NOT_MENU)
 async def export_range(message: Message, state: FSMContext) -> None:
     parts = re.findall(r"\d{1,4}[./-]\d{1,2}[./-]\d{1,4}", message.text)
     dates = [_parse_date(p) for p in parts[:2]]

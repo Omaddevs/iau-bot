@@ -91,7 +91,10 @@ async def send_file(bot: Bot, chat_id: int, a: dict, reply_to: int | None = None
 async def notify_admins(bot: Bot, appeal_id: int) -> None:
     a = await db.get_appeal(appeal_id)
     text, kb = admin_card(a), appeal_admin_kb(a)
-    for admin_id in await db.admin_ids():
+    recipients = await db.operator_ids()
+    if not recipients:
+        log.warning("Murojaat #%s: qabul qiluvchi admin yo'q (Adminlar bo'limidan admin qo'shing)", appeal_id)
+    for admin_id in recipients:
         try:
             msg = await bot.send_message(admin_id, text, reply_markup=kb)
             await db.save_notif(appeal_id, admin_id, msg.message_id)

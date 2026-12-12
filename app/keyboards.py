@@ -152,6 +152,14 @@ def admin_menu() -> ReplyKeyboardMarkup:
     ], resize_keyboard=True)
 
 
+def owner_menu() -> ReplyKeyboardMarkup:
+    """Bosh admin menyusi: faqat statistika va adminlar."""
+    return ReplyKeyboardMarkup(keyboard=[
+        [KeyboardButton(text=A_STATS), KeyboardButton(text=A_ADMINS)],
+        [KeyboardButton(text=A_EXIT)],
+    ], resize_keyboard=True)
+
+
 def appeal_admin_kb(appeal: dict) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     for st in STATUSES[1:]:

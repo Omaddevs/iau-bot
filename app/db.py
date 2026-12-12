@@ -131,6 +131,18 @@ async def is_admin(user_id: int) -> bool:
     return bool(await _scalar("SELECT 1 FROM admins WHERE user_id=?", (user_id,)))
 
 
+async def is_operator(user_id: int) -> bool:
+    """Murojaatlarni qabul qiluvchi admin: admins jadvalidagi (bosh admin emas)."""
+    if user_id in config.super_admins:
+        return False
+    return bool(await _scalar("SELECT 1 FROM admins WHERE user_id=?", (user_id,)))
+
+
+async def operator_ids() -> set[int]:
+    rows = await _all("SELECT user_id FROM admins")
+    return {r["user_id"] for r in rows} - set(config.super_admins)
+
+
 async def admin_ids() -> set[int]:
     rows = await _all("SELECT user_id FROM admins")
     return set(config.super_admins) | {r["user_id"] for r in rows}
